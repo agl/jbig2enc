@@ -20,15 +20,202 @@
 import glob
 import struct
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Optional
 
 # This is a very simple script to make a PDF file out of the output of a
 # multipage symbol compression.
 # Run ./jbig2 -s -p <other options> image1.jpeg image1.jpeg ...
 # python jbig2topdf.py output > out.pdf
+#
+# Input files may be bare segment streams (as written by `jbig2 -p`) or
+# complete T.88 Annex D.2 files (sequential or random-access organization).
+# The file header, end-of-page and end-of-file segments are removed, as
+# required for streams embedded with /JBIG2Decode.
 
 
 dpi = 72  # Default DPI value
+
+# ---------------------------------------------------------------------------
+# JBIG2 (ITU-T T.88) stream handling
+# ---------------------------------------------------------------------------
+
+JBIG2_MAGIC = b"\x97JB2\r\n\x1a\n"
+SEG_GENERIC_IMM = (38, 39)  # immediate generic region (lossy / lossless)
+SEG_PAGE_INFO = 48
+SEG_END_OF_PAGE = 49
+SEG_END_OF_STRIPE = 50
+SEG_END_OF_FILE = 51
+UNKNOWN_LENGTH = 0xFFFFFFFF
+
+
+class Jbig2Error(ValueError):
+    pass
+
+
+@dataclass(slots=True)
+class Segment:
+    number: int = 0
+    type: int = 0
+    page: int = 0
+    header: bytes = b""
+    assoc_off: int = 0
+    assoc_size: int = 0
+    length: int = 0
+    data: bytes = field(default_factory=bytes)
+
+
+def _parse_segment_header(buf: bytes, pos: int) -> tuple[Segment, int]:
+    """Parse one segment header (T.88 7.2). Returns (Segment, next_pos)."""
+    start = pos
+    try:
+        seg = Segment()
+        seg.number, flags = struct.unpack_from(">IB", buf, pos)
+        pos += 5
+        seg.type = flags & 0x3F
+
+        count = buf[pos] >> 5
+        if count == 7:  # long form: 29-bit count + ceil((count+1)/8) retain bytes
+            (v,) = struct.unpack_from(">I", buf, pos)
+            count = v & 0x1FFFFFFF
+            pos += 4 + (count + 8) // 8
+        elif count <= 4:
+            pos += 1
+        else:
+            raise Jbig2Error(f"invalid referred-to segment count {count}")
+
+        if seg.number <= 256:
+            ref_size = 1
+        elif seg.number <= 65536:
+            ref_size = 2
+        else:
+            ref_size = 4
+        pos += count * ref_size
+
+        seg.assoc_size = 4 if flags & 0x40 else 1
+        seg.assoc_off = pos - start
+        seg.page = int.from_bytes(buf[pos : pos + seg.assoc_size], "big")
+        pos += seg.assoc_size
+
+        (seg.length,) = struct.unpack_from(">I", buf, pos)
+        pos += 4
+    except (struct.error, IndexError):
+        raise Jbig2Error("truncated segment header") from None
+
+    if pos > len(buf):
+        raise Jbig2Error("truncated segment header")
+    seg.header = buf[start:pos]
+    seg.data = b""
+    return seg, pos
+
+
+def _unknown_length(buf: bytes, start: int, seg: Segment) -> int:
+    """Length of an unknown-length immediate generic region (T.88 7.2.7)."""
+    if seg.type not in SEG_GENERIC_IMM or start + 18 > len(buf):
+        raise Jbig2Error("unknown segment length on unsupported segment type")
+    mmr = buf[start + 17] & 1  # generic region flags, after 17-byte region info
+    marker = b"\x00\x00" if mmr else b"\xff\xac"
+    idx = buf.find(marker, start + 18)
+    if idx < 0:
+        raise Jbig2Error("end marker of unknown-length segment not found")
+    return idx + 2 + 4 - start  # marker + 4-byte row count
+
+
+def _read_data(buf: bytes, pos: int, seg: Segment) -> int:
+    n = seg.length
+    if n == UNKNOWN_LENGTH:
+        n = _unknown_length(buf, pos, seg)
+    if pos + n > len(buf):
+        raise Jbig2Error("truncated segment data")
+    seg.data = buf[pos : pos + n]
+    return pos + n
+
+
+def parse_jbig2_segments(buf: bytes) -> list[Segment]:
+    """Return the segments of a JBIG2 stream, in sequential order.
+
+    Accepts a T.88 Annex D.2 file (sequential or random-access organization)
+    or a bare sequence of segments (what `jbig2 -p` writes).
+    """
+    pos = 0
+    sequential = True
+    if buf.startswith(JBIG2_MAGIC):
+        if len(buf) < 9:
+            raise Jbig2Error("truncated file header")
+        flags = buf[8]
+        sequential = bool(flags & 0x01)
+        pos = 9
+        if not flags & 0x02:  # number of pages is known -> 4-byte count
+            pos += 4
+        if pos > len(buf):
+            raise Jbig2Error("truncated file header")
+
+    segs = []
+    if sequential:
+        while pos < len(buf):
+            seg, pos = _parse_segment_header(buf, pos)
+            pos = _read_data(buf, pos, seg)
+            segs.append(seg)
+    else:  # random access: all headers (up to end-of-file), then all data
+        while pos < len(buf):
+            seg, pos = _parse_segment_header(buf, pos)
+            segs.append(seg)
+            if seg.type == SEG_END_OF_FILE:
+                break
+        for seg in segs:
+            pos = _read_data(buf, pos, seg)
+    return segs
+
+
+def jbig2_to_pdf_stream(
+    buf: bytes,
+) -> tuple[bytes, tuple[int, int, int, int] | None]:
+    """Convert a JBIG2 file/stream into headerless data for /JBIG2Decode.
+
+    Returns (stream_bytes, page_info) where page_info is
+    (width, height, xres, yres) or None if there is no page-information
+    segment (e.g. a global symbol dictionary).
+    """
+    segs = parse_jbig2_segments(buf)
+
+    pages = {s.page for s in segs if s.page != 0}
+    if len(pages) > 1:
+        raise Jbig2Error(
+            f"file contains {len(pages)} pages; split it into one file per page"
+        )
+
+    page_info = None
+    last_stripe_row = None
+    out = bytearray()
+    for s in segs:
+        if s.type in (SEG_END_OF_PAGE, SEG_END_OF_FILE):
+            continue  # not allowed in PDF-embedded streams
+        if s.type == SEG_PAGE_INFO and page_info is None:
+            if len(s.data) < 16:
+                raise Jbig2Error("page information segment too short")
+            page_info = struct.unpack(">IIII", s.data[:16])
+        elif s.type == SEG_END_OF_STRIPE and len(s.data) >= 4:
+            (last_stripe_row,) = struct.unpack(">I", s.data[:4])
+
+        header = s.header
+        if s.page not in (0, 1):  # PDF streams use page association 1
+            o, n = s.assoc_off, s.assoc_size
+            header = header[:o] + (1).to_bytes(n, "big") + header[o + n :]
+        out += header + s.data
+
+    if page_info is not None and page_info[1] == UNKNOWN_LENGTH:
+        if last_stripe_row is None:
+            raise Jbig2Error("unknown page height and no end-of-stripe segment")
+        w, _, xr, yr = page_info
+        page_info = (w, last_stripe_row + 1, xr, yr)
+
+    return bytes(out), page_info
+
+
+# ---------------------------------------------------------------------------
+# PDF writing
+# ---------------------------------------------------------------------------
 
 
 class Ref:
@@ -40,7 +227,7 @@ class Ref:
 
 
 class Dict:
-    def __init__(self, values: dict = None):
+    def __init__(self, values: Optional[dict[str, Any]] = None):
         if values is None:
             values = {}
         self.d = values.copy()
@@ -53,7 +240,7 @@ class Dict:
 class Obj:
     next_id = 1
 
-    def __init__(self, d: dict = None, stream: str = None):
+    def __init__(self, d: dict[str, Any] | None = None, stream: str | None = None):
         if d is None:
             d = {}
         if stream is not None:
@@ -128,7 +315,7 @@ def ref(x: int) -> str:
     return f"{x} 0 R"
 
 
-def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
+def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] = None):
     """Creates a PDF document from a symbol table and a list of page files."""
     pagefiles = pagefiles or glob.glob("page-*")
     doc = Doc()
@@ -147,26 +334,26 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
     if symboltable:
         try:
             sym_file = Path(symboltable).read_bytes()
-            symd = doc.add_object(Obj({}, sym_file.decode("latin1")))
-        except IOError:
-            sys.stderr.write(f"Error reading symbol table: {symboltable}\n")
+            sym_stream, _ = jbig2_to_pdf_stream(sym_file)
+        except (IOError, Jbig2Error) as e:
+            sys.stderr.write(f"Error reading symbol table: {symboltable}: {e}\n")
             return
+        symd = doc.add_object(Obj({}, sym_stream.decode("latin1")))
 
     page_objs = []
     pagefiles.sort()
 
     for p in pagefiles:
         try:
-            contents = Path(p).read_bytes()
-        except IOError:
-            sys.stderr.write(f"Error reading page file: {p}\n")
+            contents, info = jbig2_to_pdf_stream(Path(p).read_bytes())
+        except (IOError, Jbig2Error) as e:
+            sys.stderr.write(f"Error reading page file: {p}: {e}\n")
             continue
 
-        try:
-            width, height, xres, yres = struct.unpack(">IIII", contents[11:27])
-        except struct.error:
-            sys.stderr.write(f"Error unpacking page file: {p}\n")
+        if info is None:
+            sys.stderr.write(f"No page information segment in: {p}\n")
             continue
+        width, height, xres, yres = info
 
         # Set default resolution if missing
         xres = xres or dpi
@@ -238,6 +425,9 @@ Usage:
     if basename not given: symbol table from `symboltable`, pages from `page-*`
 
   -s: standalone mode (no global symbol table)
+
+  Page files may be bare segment streams (`jbig2 -p`) or T.88 Annex D.2
+  files with one page each.
 """)
     sys.exit(1)
 
