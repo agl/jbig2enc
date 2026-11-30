@@ -20,7 +20,9 @@
 import glob
 import struct
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Optional
 
 # This is a very simple script to make a PDF file out of the output of a
 # multipage symbol compression.
@@ -52,12 +54,19 @@ class Jbig2Error(ValueError):
     pass
 
 
+@dataclass(slots=True)
 class Segment:
-    __slots__ = ("number", "type", "page", "header", "assoc_off",
-                 "assoc_size", "length", "data")
+    number: int = 0
+    type: int = 0
+    page: int = 0
+    header: bytes = b""
+    assoc_off: int = 0
+    assoc_size: int = 0
+    length: int = 0
+    data: bytes = field(default_factory=bytes)
 
 
-def _parse_segment_header(buf: bytes, pos: int):
+def _parse_segment_header(buf: bytes, pos: int) -> tuple[Segment, int]:
     """Parse one segment header (T.88 7.2). Returns (Segment, next_pos)."""
     start = pos
     try:
@@ -86,7 +95,7 @@ def _parse_segment_header(buf: bytes, pos: int):
 
         seg.assoc_size = 4 if flags & 0x40 else 1
         seg.assoc_off = pos - start
-        seg.page = int.from_bytes(buf[pos:pos + seg.assoc_size], "big")
+        seg.page = int.from_bytes(buf[pos : pos + seg.assoc_size], "big")
         pos += seg.assoc_size
 
         (seg.length,) = struct.unpack_from(">I", buf, pos)
@@ -119,11 +128,11 @@ def _read_data(buf: bytes, pos: int, seg: Segment) -> int:
         n = _unknown_length(buf, pos, seg)
     if pos + n > len(buf):
         raise Jbig2Error("truncated segment data")
-    seg.data = buf[pos:pos + n]
+    seg.data = buf[pos : pos + n]
     return pos + n
 
 
-def parse_jbig2_segments(buf: bytes) -> list:
+def parse_jbig2_segments(buf: bytes) -> list[Segment]:
     """Return the segments of a JBIG2 stream, in sequential order.
 
     Accepts a T.88 Annex D.2 file (sequential or random-access organization)
@@ -159,7 +168,9 @@ def parse_jbig2_segments(buf: bytes) -> list:
     return segs
 
 
-def jbig2_to_pdf_stream(buf: bytes):
+def jbig2_to_pdf_stream(
+    buf: bytes,
+) -> tuple[bytes, tuple[int, int, int, int] | None]:
     """Convert a JBIG2 file/stream into headerless data for /JBIG2Decode.
 
     Returns (stream_bytes, page_info) where page_info is
@@ -171,7 +182,8 @@ def jbig2_to_pdf_stream(buf: bytes):
     pages = {s.page for s in segs if s.page != 0}
     if len(pages) > 1:
         raise Jbig2Error(
-            f"file contains {len(pages)} pages; split it into one file per page")
+            f"file contains {len(pages)} pages; split it into one file per page"
+        )
 
     page_info = None
     last_stripe_row = None
@@ -189,7 +201,7 @@ def jbig2_to_pdf_stream(buf: bytes):
         header = s.header
         if s.page not in (0, 1):  # PDF streams use page association 1
             o, n = s.assoc_off, s.assoc_size
-            header = header[:o] + (1).to_bytes(n, "big") + header[o + n:]
+            header = header[:o] + (1).to_bytes(n, "big") + header[o + n :]
         out += header + s.data
 
     if page_info is not None and page_info[1] == UNKNOWN_LENGTH:
@@ -215,7 +227,7 @@ class Ref:
 
 
 class Dict:
-    def __init__(self, values: dict = None):
+    def __init__(self, values: Optional[dict[str, Any]] = None):
         if values is None:
             values = {}
         self.d = values.copy()
@@ -228,7 +240,7 @@ class Dict:
 class Obj:
     next_id = 1
 
-    def __init__(self, d: dict = None, stream: str = None):
+    def __init__(self, d: dict[str, Any] | None = None, stream: str | None = None):
         if d is None:
             d = {}
         if stream is not None:
@@ -303,7 +315,7 @@ def ref(x: int) -> str:
     return f"{x} 0 R"
 
 
-def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
+def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] = None):
     """Creates a PDF document from a symbol table and a list of page files."""
     pagefiles = pagefiles or glob.glob("page-*")
     doc = Doc()
