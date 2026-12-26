@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.test_config import (JBIG2_EXE, LEPTONICA_BIN, ROOT, TEST_IMAGE_JPG,
                                TEST_IMAGE_PHOTO, TEST_IMAGE_PNG,
                                TEST_IMAGE_TIF, TOOLS)
+
 # fmt: on
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -379,9 +380,7 @@ class TestJbig2DpiOverride(unittest.TestCase):
     def test_symbol_resolution_in_pixels_per_metre(self):
         """Symbol mode stores -D 300 as 11811 pixels/metre."""
         with tempfile.TemporaryDirectory() as tmp:
-            proc = _run_cwd(
-                tmp, "-s", "-p", "-b", "doc", "-D", "300", TEST_IMAGE_PNG
-            )
+            proc = _run_cwd(tmp, "-s", "-p", "-b", "doc", "-D", "300", TEST_IMAGE_PNG)
             self.assertEqual(proc.returncode, 0)
             page = (Path(tmp) / "doc.0000").read_bytes()
             self.assertEqual(_page_resolution(page), (11811, 11811))
@@ -440,7 +439,6 @@ class TestJbig2Jbig2topdf(unittest.TestCase):
             self.assertEqual(pdf_proc.returncode, 0)
             self.assertGreater(len(pdf_proc.stdout), 0)
             self.assertTrue(pdf_proc.stdout.startswith(b"%PDF-"))
-
 
     def test_jbig2topdf_page_size_uses_dpi(self):
         """jbig2topdf.py converts pixels/metre back to dpi for page size."""
