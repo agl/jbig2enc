@@ -169,8 +169,9 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
             continue
 
         # Set default resolution if missing
-        xres = xres or dpi
-        yres = yres or dpi
+        # The header stores pixels per metre; PDF sizing below needs dpi
+        xres = round(xres * 0.0254) or dpi
+        yres = round(yres * 0.0254) or dpi
 
         # Create XObject (image) for the page
         lexicon = {
