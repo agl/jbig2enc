@@ -16,9 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { icon: '🟦', sys: mingw64 }
           - { icon: '🟨', sys: ucrt64  }
-          # - { icon: '⬛', sys: mingw32 }  error: target not found: mingw-w64-i686-leptonica
+          # - { icon: '⬛', sys: CLANG64 }  error: target not found: mingw-w64-i686-leptonica
     name: 🐜${{ matrix.icon }} ${{ matrix.sys }}
     defaults:
       run:
