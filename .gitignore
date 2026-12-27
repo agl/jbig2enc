@@ -36,3 +36,5 @@ compile
 .vscode/*
 local/*
 build*
+issues/*
+graphify-out
