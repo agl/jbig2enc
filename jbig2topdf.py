@@ -114,9 +114,18 @@ def _unknown_length(buf: bytes, start: int, seg: Segment) -> int:
     """Length of an unknown-length immediate generic region (T.88 7.2.7)."""
     if seg.type not in SEG_GENERIC_IMM or start + 18 > len(buf):
         raise Jbig2Error("unknown segment length on unsupported segment type")
-    mmr = buf[start + 17] & 1  # generic region flags, after 17-byte region info
+    flags = buf[start + 17]  # generic region flags, after 17-byte region info
+    mmr = flags & 0x01
+    template = (flags >> 1) & 0x03
+    if mmr:
+        at_size = 0
+    elif template:
+        at_size = 2
+    else:  # template 0: 4 AT pixels, or 12 with EXTTEMPLATE
+        at_size = 24 if flags & 0x10 else 8
     marker = b"\x00\x00" if mmr else b"\xff\xac"
-    idx = buf.find(marker, start + 18)
+    # Skip the AT bytes: they can contain the marker, e.g. (-1, -84) is FF AC
+    idx = buf.find(marker, start + 18 + at_size)
     if idx < 0:
         raise Jbig2Error("end marker of unknown-length segment not found")
     return idx + 2 + 4 - start  # marker + 4-byte row count
@@ -315,8 +324,13 @@ def ref(x: int) -> str:
     return f"{x} 0 R"
 
 
-def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] = None):
-    """Creates a PDF document from a symbol table and a list of page files."""
+def create_pdf(
+    symboltable: str = "symboltable", pagefiles: Optional[list[str]] = None
+) -> bool:
+    """Creates a PDF document from a symbol table and a list of page files.
+
+    Returns False, writing nothing to stdout, if no PDF could be made.
+    """
     pagefiles = pagefiles or glob.glob("page-*")
     doc = Doc()
 
@@ -337,7 +351,7 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] 
             sym_stream, _ = jbig2_to_pdf_stream(sym_file)
         except (OSError, Jbig2Error) as e:
             sys.stderr.write(f"Error reading symbol table: {symboltable}: {e}\n")
-            return
+            return False
         symd = doc.add_object(Obj({}, sym_stream.decode("latin1")))
 
     page_objs = []
@@ -409,8 +423,13 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] 
         pages_obj.d.d["Count"] = str(len(page_objs))
         pages_obj.d.d["Kids"] = "[" + " ".join([ref(x.id) for x in page_objs]) + "]"
 
+    if not page_objs:
+        sys.stderr.write("No usable pages, not writing a PDF\n")
+        return False
+
     # Output the final PDF document to stdout
     sys.stdout.buffer.write(str(doc).encode("latin1"))
+    return True
 
 
 def usage(script, msg):
@@ -465,4 +484,5 @@ def parse_args(script: str) -> tuple:
 
 if __name__ == "__main__":
     sym, pages = parse_args(sys.argv[0])
-    create_pdf(sym, pages)
+    if not create_pdf(sym, pages):
+        sys.exit(1)

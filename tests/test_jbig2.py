@@ -1,4 +1,5 @@
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -452,6 +453,45 @@ class TestJbig2Jbig2topdf(unittest.TestCase):
             pdf_proc = self._run_pdf_script(tmp, "doc")
             self.assertEqual(pdf_proc.returncode, 0)
             self.assertIn(expected.encode(), pdf_proc.stdout)
+
+
+class TestJbig2topdfRobustness(unittest.TestCase):
+    """jbig2topdf.py error status and unknown-length segment parsing."""
+
+    SCRIPT = str(Path(ROOT) / "jbig2topdf.py")
+
+    def test_all_inputs_rejected_fails_without_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.jb2"
+            bad.write_bytes(b"xx")
+            proc = subprocess.run(
+                [sys.executable, self.SCRIPT, "-s", str(bad)], capture_output=True
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stdout, b"")
+
+    def test_end_marker_bytes_in_at_pixels_are_skipped(self):
+        # AT pixel (-1, -84) is encoded as FF AC, the arithmetic end marker
+        data = (
+            bytes(17)  # region information
+            + b"\x00"  # flags: arithmetic coding, template 0
+            + b"\xff\xac" * 4  # AT pixels
+            + b"\x12\x34\xff\xac"  # coded data and end marker
+            + struct.pack(">I", 5)  # row count
+        )
+        segment = struct.pack(">IBBBI", 0, 38, 0, 1, 0xFFFFFFFF) + data
+        script = (
+            "import sys, jbig2topdf as j;"
+            "b = sys.stdin.buffer.read();"
+            "sys.stdout.buffer.write(j.parse_jbig2_segments(b)[0].data)"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            input=segment,
+            capture_output=True,
+            cwd=ROOT,
+        )
+        self.assertEqual(proc.stdout, data)
 
 
 class TestJbig2Verbose(unittest.TestCase):
