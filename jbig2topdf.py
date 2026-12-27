@@ -335,7 +335,7 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] 
         try:
             sym_file = Path(symboltable).read_bytes()
             sym_stream, _ = jbig2_to_pdf_stream(sym_file)
-        except (IOError, Jbig2Error) as e:
+        except (OSError, Jbig2Error) as e:
             sys.stderr.write(f"Error reading symbol table: {symboltable}: {e}\n")
             return
         symd = doc.add_object(Obj({}, sym_stream.decode("latin1")))
@@ -346,7 +346,7 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: Optional[list[str]] 
     for p in pagefiles:
         try:
             contents, info = jbig2_to_pdf_stream(Path(p).read_bytes())
-        except (IOError, Jbig2Error) as e:
+        except (OSError, Jbig2Error) as e:
             sys.stderr.write(f"Error reading page file: {p}: {e}\n")
             continue
 
