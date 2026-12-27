@@ -470,6 +470,22 @@ class TestJbig2topdfRobustness(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(proc.stdout, b"")
 
+    def test_some_inputs_rejected_fails_with_partial_pdf(self):
+        page_info = struct.pack(">IIIIBH", 8, 8, 0, 0, 0, 0)
+        segment = struct.pack(">IBBBI", 0, 48, 0, 1, len(page_info)) + page_info
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.jb2"
+            good.write_bytes(segment)
+            bad = Path(tmp) / "bad.jb2"
+            bad.write_bytes(b"xx")
+            proc = subprocess.run(
+                [sys.executable, self.SCRIPT, "-s", str(good), str(bad)],
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(b"/Count 1", proc.stdout)
+            self.assertIn(b"skipped 1 of 2 pages", proc.stderr)
+
     def test_end_marker_bytes_in_at_pixels_are_skipped(self):
         # AT pixel (-1, -84) is encoded as FF AC, the arithmetic end marker
         data = (

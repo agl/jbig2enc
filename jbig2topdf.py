@@ -329,7 +329,9 @@ def create_pdf(
 ) -> bool:
     """Creates a PDF document from a symbol table and a list of page files.
 
-    Returns False, writing nothing to stdout, if no PDF could be made.
+    Returns True only if every page file made it into the PDF. If some were
+    skipped, the PDF holds the remaining pages and False is returned. If no
+    PDF could be made, nothing is written to stdout.
     """
     pagefiles = pagefiles or glob.glob("page-*")
     doc = Doc()
@@ -429,7 +431,13 @@ def create_pdf(
 
     # Output the final PDF document to stdout
     sys.stdout.buffer.write(str(doc).encode("latin1"))
-    return True
+
+    skipped = len(pagefiles) - len(page_objs)
+    if skipped:
+        sys.stderr.write(
+            f"Warning: PDF is incomplete, skipped {skipped} of {len(pagefiles)} pages\n"
+        )
+    return not skipped
 
 
 def usage(script, msg):
