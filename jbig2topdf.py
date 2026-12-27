@@ -148,7 +148,7 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
         try:
             sym_file = Path(symboltable).read_bytes()
             symd = doc.add_object(Obj({}, sym_file.decode("latin1")))
-        except IOError:
+        except OSError:
             sys.stderr.write(f"Error reading symbol table: {symboltable}\n")
             return
 
@@ -158,7 +158,7 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
     for p in pagefiles:
         try:
             contents = Path(p).read_bytes()
-        except IOError:
+        except OSError:
             sys.stderr.write(f"Error reading page file: {p}\n")
             continue
 
@@ -169,8 +169,9 @@ def create_pdf(symboltable: str = "symboltable", pagefiles: list = None):
             continue
 
         # Set default resolution if missing
-        xres = xres or dpi
-        yres = yres or dpi
+        # The header stores pixels per metre; PDF sizing below needs dpi
+        xres = round(xres * 0.0254) or dpi
+        yres = round(yres * 0.0254) or dpi
 
         # Create XObject (image) for the page
         lexicon = {

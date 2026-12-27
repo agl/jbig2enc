@@ -154,6 +154,14 @@ print_list(std::list<int> &l) {
 }
 #endif
 
+// JBIG2 page information stores resolution in pixels per metre (T.88
+// 7.4.8.3/7.4.8.4), while Leptonica and our API use pixels per inch.
+// 0 means unknown and stays 0.
+static u32
+ppi_to_ppm(int ppi) {
+  return ppi > 0 ? static_cast<u32>(ppi / 0.0254 + 0.5) : 0;
+}
+
 // -----------------------------------------------------------------------------
 // unite_templates unites templates of the same character to chosen character
 // template
@@ -755,8 +763,8 @@ jbig2_produce_page(struct jbig2ctx *ctx, int page_no,
   // actually encoded, not the ones captured when the page was added.
   if (xres != -1) ctx->page_xres[page_no] = xres;
   if (yres != -1) ctx->page_yres[page_no] = yres;
-  pageinfo.xres = htonl(ctx->page_xres[page_no]);
-  pageinfo.yres = htonl(ctx->page_yres[page_no]);
+  pageinfo.xres = htonl(ppi_to_ppm(ctx->page_xres[page_no]));
+  pageinfo.yres = htonl(ppi_to_ppm(ctx->page_yres[page_no]));
   pageinfo.is_lossless = ctx->refinement;
 
   std::map<int, int> second_symbol_map;
@@ -934,8 +942,8 @@ jbig2_encode_generic(struct Pix *const bw, const bool full_headers, const int xr
   seg.len = sizeof(struct jbig2_page_info);
   pageinfo.width = htonl(bw->w);
   pageinfo.height = htonl(bw->h);
-  pageinfo.xres = htonl(xres ? xres : bw->xres);
-  pageinfo.yres = htonl(yres ? yres : bw->yres);
+  pageinfo.xres = htonl(ppi_to_ppm(xres ? xres : bw->xres));
+  pageinfo.yres = htonl(ppi_to_ppm(yres ? yres : bw->yres));
   pageinfo.is_lossless = 1;
 
 #ifdef SURPRISE_MAP

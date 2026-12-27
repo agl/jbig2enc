@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.test_config import (JBIG2_EXE, LEPTONICA_BIN, ROOT, TEST_IMAGE_JPG,
                                TEST_IMAGE_PHOTO, TEST_IMAGE_PNG,
                                TEST_IMAGE_TIF, TOOLS)
+
 # fmt: on
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -99,6 +100,14 @@ def _image_size(path):
 
 
 JBIG2_MAGIC = b"\x97\x4a\x42\x32\x0d\x0a\x1a\x0a"
+
+
+def _page_resolution(data):
+    """Read (xres, yres) from a headerless stream starting with page info."""
+    import struct
+
+    # 11-byte segment header, then width, height, xres, yres
+    return struct.unpack(">II", data[19:27])
 
 
 # ── test classes ─────────────────────────────────────────────────────────────
@@ -362,6 +371,20 @@ class TestJbig2DpiOverride(unittest.TestCase):
         proc = _run("-D", "300", TEST_IMAGE_PNG)
         self.assertEqual(proc.returncode, 0)
 
+    def test_generic_resolution_in_pixels_per_metre(self):
+        """Generic mode stores -D 300 as 11811 pixels/metre."""
+        proc = _run("-p", "-D", "300", TEST_IMAGE_PNG)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(_page_resolution(proc.stdout), (11811, 11811))
+
+    def test_symbol_resolution_in_pixels_per_metre(self):
+        """Symbol mode stores -D 300 as 11811 pixels/metre."""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = _run_cwd(tmp, "-s", "-p", "-b", "doc", "-D", "300", TEST_IMAGE_PNG)
+            self.assertEqual(proc.returncode, 0)
+            page = (Path(tmp) / "doc.0000").read_bytes()
+            self.assertEqual(_page_resolution(page), (11811, 11811))
+
 
 class TestJbig2HashMode(unittest.TestCase):
     """--no-hash flag for auto thresholding."""
@@ -416,6 +439,19 @@ class TestJbig2Jbig2topdf(unittest.TestCase):
             self.assertEqual(pdf_proc.returncode, 0)
             self.assertGreater(len(pdf_proc.stdout), 0)
             self.assertTrue(pdf_proc.stdout.startswith(b"%PDF-"))
+
+    def test_jbig2topdf_page_size_uses_dpi(self):
+        """jbig2topdf.py converts pixels/metre back to dpi for page size."""
+        width, height = _image_size(TEST_IMAGE_PNG)
+        expected = f"/MediaBox [ 0 0 {width * 72 / 300} {height * 72 / 300} ]"
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = _run_cwd(
+                tmp, "-s", "-p", "-b", "doc", "-D", "300", str(TEST_IMAGE_PNG)
+            )
+            self.assertEqual(proc.returncode, 0)
+            pdf_proc = self._run_pdf_script(tmp, "doc")
+            self.assertEqual(pdf_proc.returncode, 0)
+            self.assertIn(expected.encode(), pdf_proc.stdout)
 
 
 class TestJbig2Verbose(unittest.TestCase):
