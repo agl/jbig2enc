@@ -1,3 +1,7 @@
+Unreleased:
+  * Write page resolution in pixels/metre as required by T.88, not dpi (#86).
+    Update jbig2topdf.py together with the encoder: it now expects pixels/metre.
+
 0.32: (2026-06-19)
   * Require C++17 standard
   * Add arguments checks
