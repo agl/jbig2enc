@@ -1,6 +1,13 @@
-Unreleased:
-  * Write page resolution in pixels/metre as required by T.88, not dpi (#86).
-    Update jbig2topdf.py together with the encoder: it now expects pixels/metre.
+0.33: (2026-12-28)
+  * Write page resolution in pixels/metre as required by T.88, not dpi (#86),
+    and convert it back to dpi when sizing pages in jbig2topdf.py.
+  * Parse complete T.88 files in sequential and random-access organization,
+    as well as bare segment streams, when building PDFs.
+  * Add `--emit-json` to export symbol classes and glyph placement provenance.
+  * Return failure status when PDF conversion cannot read the symbol table or
+    when pages are skipped; correctly skip adaptive template bytes when
+    locating the end of unknown-length generic regions.
+  * Add byte-regression and Python test suites to CMake, autotools, and Meson.
 
 0.32: (2026-06-19)
   * Require C++17 standard
